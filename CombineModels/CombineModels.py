@@ -24,13 +24,15 @@ class CombineModels(ScriptedLoadableModule):
     self.parent.contributors = ["Andras Lasso (PerkLab)"]
     self.parent.helpText = """
 This module can perform Boolean operations on model nodes (surface meshes).
-The default backend is kigumi, which computes exact results; vtkbool can be selected in the Advanced section.
+The default backend is kigumi, which computes exact results; manifold3d and vtkbool can be selected in the Advanced section.
+The manifold3d Python package is installed when it is first used.
 Input models must be closed, manifold, consistently oriented surfaces without degenerate or self-intersecting faces.
 The Input check section finds such problems before the result is computed, and shows where they are.
 """
     # TODO: replace with organization, grant and thanks
     self.parent.acknowledgementText = """
-The module uses https://github.com/unageek/kigumi and https://github.com/zippy84/vtkbool for processing.
+The module uses https://github.com/unageek/kigumi, https://github.com/elalish/manifold (manifold3d)
+and https://github.com/zippy84/vtkbool for processing.
 """
 
     for subfolder in ['Release', 'Debug', 'RelWithDebInfo', 'MinSizeRel', '.']:
@@ -111,6 +113,12 @@ class CombineModelsWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
     for backend in self.logic.availableBackends():
       self.ui.backendComboBox.addItem(backend)
+    # manifold3d is listed even if its Python package is not installed, as it is installed on Apply
+    if "manifold3d" not in self.logic.availableBackends():
+      manifold3dIndex = self.ui.backendComboBox.findText("vtkbool")
+      self.ui.backendComboBox.insertItem(manifold3dIndex, "manifold3d")
+      self.ui.backendComboBox.setItemData(manifold3dIndex,
+        "Not installed: the manifold3d Python package will be installed when Apply is clicked", qt.Qt.ToolTipRole)
     self.ui.backendComboBox.currentTextChanged.connect(self.updateParameterNodeFromGUI)
 
     # Spin Boxes
@@ -119,9 +127,6 @@ class CombineModelsWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
     # Further steps
     self.ui.addStepButton.connect('clicked(bool)', self.onAddStepButton)
-    if "kigumi" not in self.logic.availableBackends():
-      self.ui.addStepButton.enabled = False
-      self.ui.addStepButton.toolTip = "Further steps require the kigumi backend, which is not available in this build"
 
     # Buttons
     self.ui.applyButton.connect('clicked(bool)', self.onApplyButton)
@@ -236,8 +241,8 @@ class CombineModelsWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
       and stepModelsSelected):
       self.ui.applyButton.toolTip = "Select input model nodes"
       self.ui.applyButton.enabled = False
-    elif numberOfSteps > 0 and self._parameterNode.GetParameter("Backend") != "kigumi":
-      self.ui.applyButton.toolTip = "Further steps require the kigumi backend (see Advanced section)"
+    elif numberOfSteps > 0 and self._parameterNode.GetParameter("Backend") not in self.logic.STEP_BACKENDS:
+      self.ui.applyButton.toolTip = "Further steps require the kigumi or manifold3d backend (see Advanced section)"
       self.ui.applyButton.enabled = False
     else:
       self.ui.applyButton.toolTip = "Compute output model"
@@ -258,11 +263,16 @@ class CombineModelsWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
     numberOfRetries = int(self._parameterNode.GetParameter("numberOfRetries"))
     self.ui.numberOfRetriesSpinBox.value = numberOfRetries
-    self.ui.numberOfRetriesSpinBox.enabled = numberOfSteps == 0
+    manifold3dBackend = self._parameterNode.GetParameter("Backend") == "manifold3d"
+    self.ui.numberOfRetriesSpinBox.enabled = numberOfSteps == 0 and not manifold3dBackend
     if numberOfSteps > 0:
       self.ui.numberOfRetriesSpinBox.toolTip = "Not used with further steps, which are computed exactly"
       self.ui.randomTranslationMagnitudeSpinBox.enabled = False
       self.ui.randomTranslationMagnitudeSpinBox.toolTip = "Not used with further steps, which are computed exactly"
+    elif manifold3dBackend:
+      self.ui.numberOfRetriesSpinBox.toolTip = "Not used by the manifold3d backend"
+      self.ui.randomTranslationMagnitudeSpinBox.enabled = False
+      self.ui.randomTranslationMagnitudeSpinBox.toolTip = "Not used by the manifold3d backend"
     elif numberOfRetries > 0:
       self.ui.numberOfRetriesSpinBox.toolTip = "Model B will be randomized if operation fails"
       self.ui.randomTranslationMagnitudeSpinBox.enabled = True
@@ -320,8 +330,8 @@ class CombineModelsWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
       + [self._parameterNode.GetNodeReference(f"StepModel{stepIndex}") for stepIndex in range(self._numberOfSteps())])
 
   def _checkBackend(self):
-    """Backend that computes the result, which further steps always compute with kigumi."""
-    return "kigumi" if self._numberOfSteps() > 0 else self._parameterNode.GetParameter("Backend")
+    """Backend that computes the result."""
+    return self._parameterNode.GetParameter("Backend")
 
   def _checkSettings(self):
     """Inputs and settings that the results of the input check depend on."""
@@ -448,6 +458,13 @@ class CombineModelsWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
     Run processing when user clicks "Apply" button.
     """
     try:
+      # Install the Python package of the manifold3d backend if needed, after asking the user
+      if self._parameterNode.GetParameter("Backend") == "manifold3d":
+        import importlib
+        import slicer.packaging
+        slicer.packaging.pip_ensure(self.logic.MANIFOLD3D_REQUIREMENT, requester="Combine Models")
+        importlib.invalidate_caches()
+
       qt.QApplication.setOverrideCursor(qt.Qt.WaitCursor)
 
       if self._parameterNode.GetParameter("CheckInputsBeforeApply") == "True":
@@ -480,7 +497,8 @@ class CombineModelsWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
           [self._parameterNode.GetParameter("Operation")]
             + [self._parameterNode.GetParameter(f"StepOperation{stepIndex}") for stepIndex in range(numberOfSteps)],
           self._parameterNode.GetNodeReference("OutputModel"),
-          self._parameterNode.GetParameter("triangulateInputs") == "True"
+          self._parameterNode.GetParameter("triangulateInputs") == "True",
+          self._parameterNode.GetParameter("Backend")
           )
         return
 
@@ -556,18 +574,37 @@ class CombineModelsLogic(ScriptedLoadableModuleLogic):
   # Attribute of the model nodes that show the defects of an input model, which holds its ID
   DEFECTS_OF_ATTRIBUTE = "CombineModels.DefectsOf"
 
+  # Backends that can combine more than two models, see processSteps()
+  STEP_BACKENDS = ["kigumi", "manifold3d"]
+
+  # Python package of the manifold3d backend, which is installed when it is first used
+  MANIFOLD3D_REQUIREMENT = "manifold3d>=3.0"
+
   @staticmethod
   def availableBackends():
     """
-    Return the names of the Boolean operation backends in this build, the default one first.
-    kigumi is not available if the extension was built with CombineModels_USE_KIGUMI=OFF.
+    Return the names of the available Boolean operation backends, the default one first.
+    kigumi is not available if the extension was built with CombineModels_USE_KIGUMI=OFF,
+    and manifold3d only if its Python package is installed.
     """
     import vtkSlicerCombineModelsModuleLogicPython as logicModule
     backends = []
     if hasattr(logicModule, "vtkKigumiBooleanFilter"):
       backends.append("kigumi")
+    try:
+      import manifold3d
+      backends.append("manifold3d")
+    except ImportError:
+      pass
     backends.append("vtkbool")
     return backends
+
+  @classmethod
+  def stepBackends(cls):
+    """
+    Return the names of the available backends that can combine more than two models, the default one first.
+    """
+    return [backend for backend in cls.availableBackends() if backend in cls.STEP_BACKENDS]
 
   def setDefaultParameters(self, parameterNode):
     """
@@ -611,10 +648,12 @@ class CombineModelsLogic(ScriptedLoadableModuleLogic):
     :param inputModelB: second input model node
     :param outputModel: result model node, if empty then a new output node will be created
     :param operation: union, intersection, difference, difference2
-    :param numberOfRetries: number of retries if operation fails
-    :param randomTranslationMagnitude: order of magnitude of the random translation
+    :param numberOfRetries: number of retries if operation fails (kigumi and vtkbool only)
+    :param randomTranslationMagnitude: order of magnitude of the random translation (kigumi and vtkbool only)
     :param triangulateInputs: triangulate input models before boolean operation
-    :param backend: kigumi or vtkbool, if None then the default backend (kigumi) is used
+    :param backend: kigumi, manifold3d or vtkbool, if None then the default backend (kigumi) is used
+    The manifold3d backend raises RuntimeError if an input model is not a closed, manifold surface. Its empty
+    results (e.g., A-B with A inside B) are correct, so it does not retry.
     """
 
     if not inputModelA or not inputModelB or not outputModel:
@@ -625,27 +664,12 @@ class CombineModelsLogic(ScriptedLoadableModuleLogic):
     if backend not in self.availableBackends():
       raise ValueError("Backend is not available: "+backend)
 
+    if operation not in ['union', 'intersection', 'difference', 'difference2']:
+      raise ValueError("Invalid operation: "+operation)
+
     import time
     startTime = time.time()
     logging.info(f'Processing started (backend: {backend})')
-
-    import vtkSlicerCombineModelsModuleLogicPython as logicModule
-
-    if backend == 'kigumi':
-      combine = logicModule.vtkKigumiBooleanFilter()
-    else:
-      combine = logicModule.vtkPolyDataBooleanFilter()
-
-    if operation == 'union':
-      combine.SetOperModeToUnion()
-    elif operation == 'intersection':
-      combine.SetOperModeToIntersection()
-    elif operation == 'difference':
-      combine.SetOperModeToDifference()
-    elif operation == 'difference2':
-      combine.SetOperModeToDifference2()
-    else:
-      raise ValueError("Invalid operation: "+operation)
 
     # polydata inputs in "Output" coordinate system
     polydataA = self._polyDataInOutputCoordinates(inputModelA, outputModel, triangulateInputs)
@@ -675,6 +699,30 @@ class CombineModelsLogic(ScriptedLoadableModuleLogic):
             # B-A
             outputModel.SetAndObservePolyData(polydataB if modelAEmpty else vtk.vtkPolyData())
             return
+
+    if backend == 'manifold3d':
+      polydataCombined = self._manifold3dBooleanOperation(
+        [polydataA, polydataB], [inputModelA.GetName(), inputModelB.GetName()], [operation])
+      self._setOutputPolyData(outputModel, polydataCombined)
+      stopTime = time.time()
+      logging.info('Processing completed in {0:.2f} seconds'.format(stopTime-startTime))
+      return
+
+    import vtkSlicerCombineModelsModuleLogicPython as logicModule
+
+    if backend == 'kigumi':
+      combine = logicModule.vtkKigumiBooleanFilter()
+    else:
+      combine = logicModule.vtkPolyDataBooleanFilter()
+
+    if operation == 'union':
+      combine.SetOperModeToUnion()
+    elif operation == 'intersection':
+      combine.SetOperModeToIntersection()
+    elif operation == 'difference':
+      combine.SetOperModeToDifference()
+    elif operation == 'difference2':
+      combine.SetOperModeToDifference2()
 
     # We need to combine the models
     polydataBOriginal = polydataB
@@ -753,26 +801,50 @@ class CombineModelsLogic(ScriptedLoadableModuleLogic):
     stopTime = time.time()
     logging.info('Processing completed in {0:.2f} seconds'.format(stopTime-startTime))
 
-  def processSteps(self, inputModels, operations, outputModel, triangulateInputs = False):
+  def processSteps(self, inputModels, operations, outputModel, triangulateInputs = False, backend = None):
     """
     Combine several models in order: the result is
     (((inputModels[0] operations[0] inputModels[1]) operations[1] inputModels[2]) ...).
-    Intermediate results are computed exactly and only the final result is rounded,
-    which requires the kigumi backend.
+    Intermediate results are not rounded to the coordinates of a model: kigumi computes them exactly,
+    and manifold3d keeps them in double precision.
     Can be used without GUI widget.
     :param inputModels: list of at least two input model nodes
     :param operations: list of len(inputModels)-1 operations, each of them union, intersection,
       difference (result of the previous steps minus the model), or difference2 (the model minus the result)
     :param outputModel: result model node
     :param triangulateInputs: triangulate input models before boolean operation
+    :param backend: kigumi or manifold3d (see stepBackends()), if None then the default one (kigumi) is used
     """
 
     if len(inputModels) < 2 or not all(inputModels) or not outputModel:
       raise ValueError("Input or output model nodes are invalid")
     if len(operations) != len(inputModels) - 1:
       raise ValueError(f"Expected {len(inputModels) - 1} operations for {len(inputModels)} input models, got {len(operations)}")
-    if "kigumi" not in self.availableBackends():
-      raise ValueError("Multi-step operations require the kigumi backend, which is not available in this build")
+    if not self.stepBackends():
+      raise ValueError("Multi-step operations require the kigumi or manifold3d backend, which are not available")
+    if not backend:
+      backend = self.stepBackends()[0]
+    if backend not in self.STEP_BACKENDS:
+      raise ValueError(f"Multi-step operations require the kigumi or manifold3d backend, not {backend}")
+    if backend not in self.stepBackends():
+      raise ValueError("Backend is not available: "+backend)
+    for operation in operations:
+      if operation not in ["union", "intersection", "difference", "difference2"]:
+        raise ValueError("Invalid operation: "+str(operation))
+
+    import time
+    startTime = time.time()
+    logging.info(f'Processing started (backend: {backend}, {len(operations)} steps)')
+
+    if backend == "manifold3d":
+      polydataCombined = self._manifold3dBooleanOperation(
+        [self._polyDataInOutputCoordinates(inputModel, outputModel, triangulateInputs) for inputModel in inputModels],
+        [inputModel.GetName() for inputModel in inputModels],
+        operations)
+      self._setOutputPolyData(outputModel, polydataCombined)
+      stopTime = time.time()
+      logging.info('Processing completed in {0:.2f} seconds'.format(stopTime-startTime))
+      return
 
     import vtkSlicerCombineModelsModuleLogicPython as logicModule
     operModes = {
@@ -781,13 +853,6 @@ class CombineModelsLogic(ScriptedLoadableModuleLogic):
       "difference": logicModule.vtkKigumiBooleanFilter.OPER_DIFFERENCE,
       "difference2": logicModule.vtkKigumiBooleanFilter.OPER_DIFFERENCE2,
     }
-    for operation in operations:
-      if operation not in operModes:
-        raise ValueError("Invalid operation: "+str(operation))
-
-    import time
-    startTime = time.time()
-    logging.info(f'Processing started (backend: kigumi, {len(operations)} steps)')
 
     combine = logicModule.vtkKigumiBooleanSequenceFilter()
     for index, operation in enumerate(operations):
@@ -809,7 +874,7 @@ class CombineModelsLogic(ScriptedLoadableModuleLogic):
     Can be used without GUI widget.
     :param inputModels: list of input model nodes, each of them is checked once
     :param outputModel: result model node, whose coordinate system the inputs are checked in (world if None)
-    :param backend: kigumi or vtkbool, if None then the default backend (kigumi) is used
+    :param backend: kigumi, manifold3d or vtkbool, if None then the default backend (kigumi) is used
     :param triangulateInputs: triangulate input models before the check, as before the Boolean operation
     :param showDefects: show the defects of each input in a model node, see checkModel()
     :return: list of the results of checkModel(), one per distinct input model
@@ -832,7 +897,7 @@ class CombineModelsLogic(ScriptedLoadableModuleLogic):
     Can be used without GUI widget.
     :param inputModel: input model node
     :param outputModel: result model node, whose coordinate system the input is checked in (world if None)
-    :param backend: kigumi or vtkbool, if None then the default backend (kigumi) is used
+    :param backend: kigumi, manifold3d or vtkbool, if None then the default backend (kigumi) is used
     :param triangulateInputs: triangulate the input model before the check, as before the Boolean operation
     :param showDefects: show the defects in the model node "<input model name> defects", which is removed if
       there are none to show
@@ -981,8 +1046,8 @@ class CombineModelsLogic(ScriptedLoadableModuleLogic):
 
   def _vtkCheck(self, polyData, backend):
     """
-    Check polyData with VTK filters, after merging its points as the backend does: exactly for kigumi, and with
-    the tolerance of vtkbool (1e-6 of the bounding box diagonal) for vtkbool.
+    Check polyData with VTK filters, after merging its points as the backend does: exactly for kigumi and
+    manifold3d, and with the tolerance of vtkbool (1e-6 of the bounding box diagonal) for vtkbool.
     Inconsistent edges, volume and triangle quality are computed as in the tests and the code of vtkbool.
     VTK cannot find non-manifold vertices and self-intersections.
     :return: dict of the numbers found, and polydata of the boundary and non-manifold edges
@@ -1146,6 +1211,89 @@ class CombineModelsLogic(ScriptedLoadableModuleLogic):
       # Keep only the text after "vtkKigumiBooleanSequenceFilter (0x...): "
       raise RuntimeError(errors[0].strip().splitlines()[-1].split("): ", 1)[-1])
 
+  def _manifold3dBooleanOperation(self, polyDatas, modelNames, operations):
+    """
+    Combine polydata in order with the manifold3d backend: the result is
+    (((polyDatas[0] operations[0] polyDatas[1]) operations[1] polyDatas[2]) ...).
+    Intermediate results are kept in double precision in manifold3d.
+    Raises RuntimeError if manifold3d cannot use an input, see _polyDataToManifold().
+    :param modelNames: names of the models of polyDatas, for the error messages
+    :return: polydata of the result
+    """
+    result = self._polyDataToManifold(polyDatas[0], modelNames[0])
+    for polyData, modelName, operation in zip(polyDatas[1:], modelNames[1:], operations):
+      manifold = self._polyDataToManifold(polyData, modelName)
+      if operation == "union":
+        result = result + manifold
+      elif operation == "intersection":
+        result = result ^ manifold
+      elif operation == "difference":
+        result = result - manifold
+      elif operation == "difference2":
+        result = manifold - result
+    return self._manifoldToPolyData(result)
+
+  @staticmethod
+  def _polyDataToManifold(polyData, modelName):
+    """
+    Convert the polygons of polyData to a manifold3d Manifold, after merging its coincident points exactly
+    (as the input check does for this backend).
+    Raises RuntimeError if manifold3d rejects the mesh, e.g., because it is not closed.
+    :param modelName: name of the model of polyData, for the error message
+    """
+    import numpy as np
+    import manifold3d
+    from vtk.util.numpy_support import vtk_to_numpy
+
+    triangulator = vtk.vtkTriangleFilter()
+    triangulator.PassVertsOff()
+    triangulator.PassLinesOff()
+    triangulator.SetInputData(polyData)
+    triangulator.Update()
+    cleaner = vtk.vtkCleanPolyData()
+    cleaner.SetInputData(triangulator.GetOutput())
+    cleaner.ConvertPolysToLinesOff()
+    cleaner.ConvertLinesToPointsOff()
+    cleaner.ConvertStripsToPolysOff()
+    cleaner.ToleranceIsAbsoluteOn()
+    cleaner.SetAbsoluteTolerance(0.0)
+    cleaner.Update()
+    triangles = cleaner.GetOutput()
+    if triangles.GetNumberOfPolys() == 0:
+      return manifold3d.Manifold()
+
+    points = vtk_to_numpy(triangles.GetPoints().GetData()).astype(np.float64)
+    faces = vtk_to_numpy(triangles.GetPolys().GetConnectivityArray()).reshape(-1, 3).astype(np.uint64)
+    manifold = manifold3d.Manifold(manifold3d.Mesh64(vert_properties=points, tri_verts=faces))
+    status = manifold.status()
+    if status != manifold3d.Error.NoError:
+      raise RuntimeError(f"manifold3d cannot use model '{modelName}' ({status.name}). It must be a closed, manifold,"
+        " consistently oriented surface with finite coordinates, see the Input check section")
+    return manifold
+
+  @staticmethod
+  def _manifoldToPolyData(manifold):
+    """
+    Convert a manifold3d Manifold to polydata of triangles with double precision points.
+    """
+    import numpy as np
+    from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
+
+    polyData = vtk.vtkPolyData()
+    if manifold.is_empty():
+      return polyData
+    mesh = manifold.to_mesh64()
+    points = vtk.vtkPoints()
+    points.SetData(numpy_to_vtk(np.ascontiguousarray(mesh.vert_properties[:, :3]), deep=True))
+    numberOfFaces = len(mesh.tri_verts)
+    faces = vtk.vtkCellArray()
+    faces.SetData(
+      numpy_to_vtkIdTypeArray(np.arange(0, 3 * numberOfFaces + 1, 3, dtype=np.int64), deep=True),
+      numpy_to_vtkIdTypeArray(np.ascontiguousarray(mesh.tri_verts, dtype=np.int64).ravel(), deep=True))
+    polyData.SetPoints(points)
+    polyData.SetPolys(faces)
+    return polyData
+
   def _polyDataInOutputCoordinates(self, inputModel, outputModel, triangulateInputs):
     """
     Return the polydata of inputModel in the coordinate system of outputModel (world if outputModel is None),
@@ -1196,6 +1344,8 @@ class CombineModelsTest(ScriptedLoadableModuleTest):
     self.setUp()
     self.test_CombineModelsMultiStep()
     self.setUp()
+    self.test_CombineModelsManifold3d()
+    self.setUp()
     self.test_CombineModelsCheckInputs()
 
   def test_CombineModels1(self):
@@ -1229,11 +1379,30 @@ class CombineModelsTest(ScriptedLoadableModuleTest):
 
     self.assertIn("kigumi", logic.availableBackends())
 
+    def volume(polyData):
+      triangulator = vtk.vtkTriangleFilter()
+      triangulator.SetInputData(polyData)
+      triangulator.Update()
+      massProperties = vtk.vtkMassProperties()
+      massProperties.SetInputData(triangulator.GetOutput())
+      massProperties.Update()
+      return massProperties.GetVolume()
+
+    volumes = {}
     for backend in logic.availableBackends():
       for operation in ['union', 'intersection', 'difference', 'difference2']:
         outputModel = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", f'Output {operation} ({backend})')
         logic.process(inputModelA, inputModelB, outputModel, operation, backend=backend)
         self.assertTrue(outputModel.GetPolyData().GetNumberOfPoints()>0)
+        volumes[backend, operation] = volume(outputModel.GetPolyData())
+
+    # manifold3d computes in double precision, so it gives nearly the same results as kigumi
+    if "manifold3d" in logic.availableBackends():
+      for operation in ['union', 'intersection', 'difference', 'difference2']:
+        kigumiVolume = volumes["kigumi", operation]
+        self.assertAlmostEqual(volumes["manifold3d", operation], kigumiVolume, delta=1e-6 * kigumiVolume)
+    else:
+      self.delayDisplay("manifold3d Python package is not installed, the manifold3d backend is not tested")
 
     self.delayDisplay('Test passed')
 
@@ -1307,6 +1476,100 @@ class CombineModelsTest(ScriptedLoadableModuleTest):
       logic.processSteps(inputModels, ["union", "xor"], outputModel)
 
     self.delayDisplay('Multi-step test passed')
+
+  def test_CombineModelsManifold3d(self):
+    """Test the manifold3d backend: invalid inputs, empty results and further steps."""
+
+    self.delayDisplay("Starting the manifold3d test")
+
+    logic = CombineModelsLogic()
+    if "manifold3d" not in logic.availableBackends():
+      self.delayDisplay("manifold3d Python package is not installed, skipping the manifold3d test")
+      return
+
+    def sphere(center=(0, 0, 0), radius=10, endTheta=360):
+      source = vtk.vtkSphereSource()
+      source.SetCenter(center)
+      source.SetRadius(radius)
+      source.SetThetaResolution(24)
+      source.SetPhiResolution(16)
+      source.SetEndTheta(endTheta)
+      source.Update()
+      return source.GetOutput()
+
+    def addModel(polyData, name):
+      model = slicer.modules.models.logic().AddModel(polyData)
+      model.SetName(name)
+      return model
+
+    def volume(polyData):
+      massProperties = vtk.vtkMassProperties()
+      massProperties.SetInputData(polyData)
+      massProperties.Update()
+      return massProperties.GetVolume()
+
+    def numberOfBoundaryEdges(polyData):
+      featureEdges = vtk.vtkFeatureEdges()
+      featureEdges.SetInputData(polyData)
+      featureEdges.BoundaryEdgesOn()
+      featureEdges.FeatureEdgesOff()
+      featureEdges.ManifoldEdgesOff()
+      featureEdges.NonManifoldEdgesOff()
+      featureEdges.Update()
+      return featureEdges.GetOutput().GetNumberOfCells()
+
+    # An open model is rejected, and the output model is left unchanged
+    openModel = addModel(sphere(endTheta=270), "Open")
+    closedModel = addModel(sphere(center=(5, 0, 0)), "Closed")
+    outputModel = addModel(sphere(radius=1), "Output")
+    outputPolyData = outputModel.GetPolyData()
+    with self.assertRaisesRegex(RuntimeError, "Open.*NotManifold"):
+      logic.process(openModel, closedModel, outputModel, "union", backend="manifold3d")
+    self.assertIs(outputModel.GetPolyData(), outputPolyData)
+
+    # The result is closed
+    logic.process(closedModel, addModel(sphere(), "Sphere"), outputModel, "union", backend="manifold3d")
+    self.assertGreater(outputModel.GetPolyData().GetNumberOfPoints(), 0)
+    self.assertEqual(numberOfBoundaryEdges(outputModel.GetPolyData()), 0)
+
+    # Empty results are correct: the intersection of models that do not touch, and the difference
+    # of a model minus another that contains it
+    outerModel = addModel(sphere(), "Outer")
+    farModel = addModel(sphere(center=(100, 0, 0)), "Far")
+    innerModel = addModel(sphere(radius=3), "Inner")
+    for inputModelA, inputModelB, operation in [
+        (outerModel, farModel, "intersection"), (innerModel, outerModel, "difference"), (outerModel, innerModel, "difference2")]:
+      outputModel = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", f"Output {operation} (empty)")
+      logic.process(inputModelA, inputModelB, outputModel, operation, backend="manifold3d")
+      self.assertEqual(outputModel.GetPolyData().GetNumberOfPoints(), 0)
+
+    # Further steps give the same result as kigumi
+    sphereSource = vtk.vtkSphereSource()
+    sphereSource.SetRadius(30)
+    sphereSource.SetThetaResolution(48)
+    sphereSource.SetPhiResolution(48)
+    cylinderSource = vtk.vtkCylinderSource()
+    cylinderSource.SetRadius(20)
+    cylinderSource.SetHeight(75)
+    cylinderSource.SetResolution(48)
+    boxSource = vtk.vtkCubeSource()
+    boxSource.SetBounds(-40, 40, 10, 40, -10, 10)
+    inputModels = [slicer.modules.models.logic().AddModel(source.GetOutputPort()) for source in [sphereSource, cylinderSource, boxSource]]
+    self.assertIn("manifold3d", logic.stepBackends())
+    stepsVolumes = {}
+    for backend in logic.stepBackends():
+      outputModel = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", f"Output (A|B)-C ({backend})")
+      logic.processSteps(inputModels, ["union", "difference"], outputModel, backend=backend)
+      self.assertEqual(numberOfBoundaryEdges(outputModel.GetPolyData()), 0)
+      stepsVolumes[backend] = volume(outputModel.GetPolyData())
+    if "kigumi" in stepsVolumes:
+      self.assertAlmostEqual(stepsVolumes["manifold3d"], stepsVolumes["kigumi"], delta=1e-6 * stepsVolumes["kigumi"])
+
+    # vtkbool cannot compute further steps
+    with self.assertRaises(ValueError):
+      logic.processSteps(inputModels, ["union", "difference"], outputModel, backend="vtkbool")
+
+    self.delayDisplay('manifold3d test passed')
 
   def test_CombineModelsCheckInputs(self):
     """Test the check of the input models for defects."""

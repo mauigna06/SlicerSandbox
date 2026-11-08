@@ -164,9 +164,13 @@ This module was created by adding a Slicer module wrapper to [vtkbool](https://g
 
 The default backend is [kigumi](https://github.com/unageek/kigumi), which computes Boolean operations exactly, so the result does not depend on numerical tolerances. vtkbool can still be selected in the Advanced section of the module. With kigumi, "Add step" combines more than two models in order (e.g., ((A|B)-C)&&D); intermediate results are kept exact, and only the final model is rounded. Building the kigumi backend downloads Boost at configure time; set `CombineModels_USE_KIGUMI=OFF` to build with vtkbool only.
 
+The [manifold3d](https://github.com/elalish/manifold) backend is robust and fast: its results are always closed, manifold surfaces, computed in double precision. It also computes further steps, keeping intermediate results in double precision. Its Python package is installed (after confirmation) the first time Apply is clicked with this backend. Input models must be closed, manifold surfaces; otherwise it reports an error and the Input check shows the problems.
+
 ### If you use this module for your research please address this citation details
 
 Mizuno, M. kigumi [Computer software]. https://github.com/unageek/kigumi
+
+Lalish, E. Manifold [Computer software]. https://github.com/elalish/manifold
 
 Römer, R. vtkbool (Version 3.2.0) [Computer software]. https://github.com/zippy84/vtkbool
 
